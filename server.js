@@ -1,8 +1,7 @@
 const dev = process.env.NODE_ENV !== 'production';
 
-if(!dev) {
-  require('dotenv').config({ path: '.env.production' });
-}
+// Load env for both custom-server modes (Next.js alone is not enough for Express routes)
+require('dotenv').config({ path: dev ? '.env' : '.env.production' });
 
 const express = require('express');
 const next = require('next');
