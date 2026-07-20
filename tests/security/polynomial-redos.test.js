@@ -82,4 +82,17 @@ describe('js/polynomial-redos — regression', () => {
       assert.ok(ms < 200, `HTTP path still slow: ${ms.toFixed(1)}ms`);
     });
   });
+
+  describe('client decimal input is linear', () => {
+    it('Add/Edit Dapp modals do not ship poly decimal regex', () => {
+      const needle = String.raw`/^\d*\.?\d*$/`;
+      for (const file of [
+        'app/components/AddDappModal.tsx',
+        'app/components/EditDappModal.tsx',
+      ]) {
+        assert.equal(readSource(file).includes(needle), false, file);
+        assert.match(readSource(file), /isDecimalInput/);
+      }
+    });
+  });
 });

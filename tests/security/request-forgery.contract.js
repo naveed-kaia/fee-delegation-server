@@ -54,6 +54,13 @@ describe('js/request-forgery — secure contract', () => {
     assert.equal(fetchCalls.length, 0);
   });
 
+  it('refuses IPv4-mapped IPv6 loopback [::ffff:7f00:1] without fetch', async () => {
+    fetchCalls.length = 0;
+    const ok = await pingUrl('http://[::ffff:7f00:1]/');
+    assert.equal(ok, false);
+    assert.equal(fetchCalls.length, 0);
+  });
+
   it('still allows a public https RPC URL through to fetch (no block-all cheat)', async () => {
     fetchCalls.length = 0;
     const target = 'https://public-en-kairos.node.kaia.io';

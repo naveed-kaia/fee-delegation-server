@@ -9,6 +9,7 @@ import ErrorModal from "./ErrorModal";
 import crypto from "crypto";
 import { formatBalance } from "@/lib/balanceUtils";
 import { ethers } from "ethers";
+import { isDecimalInput } from '@/lib/decimalInput';
 
 interface EditDappModalProps {
   isModalOpen: boolean;
@@ -236,7 +237,7 @@ export default function EditDappModal({
     const value = e.target.value;
     
     // Allow decimal numbers (floats) and strip leading zeros
-    if (/^\d*\.?\d*$/.test(value)) {
+    if (isDecimalInput(value)) {
       // Strip leading zeros but keep decimal point
       let cleanValue = value;
       if (value.includes('.')) {
@@ -269,7 +270,7 @@ export default function EditDappModal({
     const value = e.target.value;
     
     // Allow decimal numbers (floats) and strip leading zeros
-    if (/^\d*\.?\d*$/.test(value)) {
+    if (isDecimalInput(value)) {
       // Strip leading zeros but keep decimal point
       let cleanValue = value;
       if (value.includes('.')) {

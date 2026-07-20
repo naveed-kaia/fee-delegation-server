@@ -17,13 +17,14 @@ describe('js/request-forgery — regression', () => {
   describe('static: SSRF guard is wired', () => {
     it('rpcProvider exports/uses isBlockedSsrfUrl before fetch', () => {
       const src = readSource('backend/utils/rpcProvider.js');
-      assert.match(src, /isBlockedSsrfUrl/);
-      assert.match(src, /pingUrl[\s\S]*isBlockedSsrfUrl[\s\S]*fetch\(/);
+      assert.match(src, /isBlockedSsrfUrlAsync/);
+      assert.match(src, /ipv4MappedToDotted/);
+      assert.match(src, /pingUrl[\s\S]*isBlockedSsrfUrlAsync[\s\S]*fetch\(/);
     });
 
     it('rpcUrls POST rejects blocked hosts before persist', () => {
       const src = readSource('backend/routes/rpcUrls.js');
-      assert.match(src, /isBlockedSsrfUrl/);
+      assert.match(src, /isBlockedSsrfUrlAsync/);
       assert.match(src, /RPC URL host is not allowed/);
     });
   });
