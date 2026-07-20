@@ -1,7 +1,5 @@
 /**
- * TDD red — secure contracts for js/missing-rate-limiting.
- * Expected FAIL until fee/public routes place rateLimit on the stack
- * (and empty-body fee POSTs 429 before expensive work).
+ * Secure contracts for js/missing-rate-limiting (expect green after remediation).
  */
 'use strict';
 
@@ -15,7 +13,7 @@ const {
   assertExpressEnvelope,
 } = require('./helpers');
 
-describe('js/missing-rate-limiting — secure contract (expect FAIL until fixed)', () => {
+describe('js/missing-rate-limiting — secure contract', () => {
   it('signAsFeePayer POST must register rateLimit in router args', () => {
     const src = readSource('backend/routes/signAsFeePayer.js');
     const check = routeUsesRateLimit(src, 'post', '/');

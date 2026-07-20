@@ -1,7 +1,5 @@
 /**
- * TDD red — secure contracts for js/polynomial-redos.
- * Drive PRODUCTION validators only (no test-local vulnerable regex).
- * Expected FAIL until isValidEmail is replaced with a linear-time check.
+ * Secure contracts for js/polynomial-redos (expect green after remediation).
  */
 'use strict';
 
@@ -12,7 +10,7 @@ const { isValidEmail } = require('../../backend/middleware/validation');
 
 const EMAIL_REGEX_SOURCE_NEEDLE = String.raw`/.+@.+\..+/`;
 
-describe('js/polynomial-redos — secure contract (expect FAIL until fixed)', () => {
+describe('js/polynomial-redos — secure contract', () => {
   it('production isValidEmail finishes in <50ms on 40k-char junk', () => {
     const evil = `${'a'.repeat(40_000)}!`;
     const { result, ms } = measureMs(() => isValidEmail(evil));

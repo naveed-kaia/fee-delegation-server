@@ -1,14 +1,13 @@
 /**
- * TDD red — secure contracts for js/request-forgery.
- * Behavioral only: private hosts must be rejected BEFORE fetch.
- * Expected FAIL until pingUrl gains a real host guard.
+ * Secure contracts for js/request-forgery (expect green after remediation).
+ * Behavioral: private hosts blocked before fetch; public HTTPS still allowed.
  */
 'use strict';
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 
-describe('js/request-forgery — secure contract (expect FAIL until fixed)', () => {
+describe('js/request-forgery — secure contract', () => {
   let originalFetch;
   const fetchCalls = [];
   let pingUrl;
