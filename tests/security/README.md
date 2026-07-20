@@ -1,31 +1,15 @@
-# Security TDD tests (CodeQL)
+# Security tests (CodeQL remediations)
 
-| CodeQL ID | Evidence (green = vuln real) | Contract (red until fixed*) |
-|---|---|---|
-| `js/missing-rate-limiting` | `missing-rate-limiting.test.js` | `missing-rate-limiting.contract.js` |
-| `js/polynomial-redos` | `polynomial-redos.test.js` | `polynomial-redos.contract.js` |
-| `js/request-forgery` | `request-forgery.test.js` | `request-forgery.contract.js` |
+Regression + contract suites for:
 
-\* SSRF contracts include a **positive** control (public HTTPS still fetched) that is green on vulnerable code; private-host cases stay red until fixed.
-
-## How to run
+| CodeQL ID | Status after fix |
+|---|---|
+| `js/missing-rate-limiting` | rateLimit on fee/public routes |
+| `js/polynomial-redos` | linear `isValidEmail` (no `/ .+@.+\\..+ /`) |
+| `js/request-forgery` | `isBlockedSsrfUrl` before `fetch` in `pingUrl` |
 
 ```bash
-# Evidence — static always; runtime skips without server
-npm run test:security
-
-# Evidence with fail-closed runtime (requires npm run dev)
-SECURITY_TESTS_REQUIRE_SERVER=1 npm run test:security
-
-# Optional privileged SSRF ping path
-SECURITY_TEST_SUPERADMIN_JWT=<jwt> SECURITY_TEST_RPC_ID=<id> npm run test:security
-
-# Secure contracts (mostly red until remediations)
-npm run test:security:contracts
+npm run test:security            # regression (expect green)
+npm run test:security:contracts  # secure contracts (expect green)
+SECURITY_TESTS_REQUIRE_SERVER=1 npm run test:security:integration
 ```
-
-## Honesty notes (post adversarial review)
-
-- Rate-limit bursts assert Express JSON envelopes and `BAD_REQUEST` on empty fee bodies (proves the route was hit), plus never `RATE_LIMITED`.
-- ReDoS evidence calls production `isValidEmail` / `validateEmail` (not a local regex twin); timing uses ratios.
-- SSRF evidence stub-proves unguarded `fetch(url)` in `pingUrl`, reframed as privileged sink; contracts require `fetchCalls.length === 0` for private hosts.

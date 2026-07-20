@@ -3,7 +3,7 @@ const router = express.Router();
 const { prisma } = require('../utils/prisma');
 const { createResponse } = require('../utils/apiUtils');
 const { requireSuperAdmin } = require('../middleware/auth');
-const { loadRpcUrls, pingUrl } = require('../utils/rpcProvider');
+const { loadRpcUrls, pingUrl, isBlockedSsrfUrl } = require('../utils/rpcProvider');
 
 /**
  * Mask the last path segment of an RPC URL if it looks like an API key.
@@ -58,6 +58,10 @@ router.post('/', requireSuperAdmin, async (req, res) => {
     const trimmed = url.trim();
     if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
       return createResponse(res, 'BAD_REQUEST', 'URL must start with http:// or https://');
+    }
+
+    if (isBlockedSsrfUrl(trimmed)) {
+      return createResponse(res, 'BAD_REQUEST', 'RPC URL host is not allowed');
     }
 
     if (process.env.NETWORK === 'mainnet') {

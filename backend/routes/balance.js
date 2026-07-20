@@ -5,6 +5,7 @@ const { ethers } = require('ethers');
 const { prisma } = require('../utils/prisma');
 const { createResponse, isEnoughBalance, checkWhitelistedAndGetDapp, getDappByApiKey } = require('../utils/apiUtils');
 const { formatKaia } = require('@kaiachain/ethers-ext/v6');
+const { rateLimit } = require('../middleware/rateLimiting');
 
 /**
  * Shared logic for resolving a DApp and its balance from the request.
@@ -192,7 +193,7 @@ router.options('/', async (req, res) => {
  *               status: false
  */
 // GET /api/balance
-router.get('/', async (req, res) => {
+router.get('/', rateLimit({ name: 'balance', max: 30, windowMs: 60_000 }), async (req, res) => {
   try {
     const result = await resolveDappBalance(req, res);
     if (!result) return;
@@ -349,7 +350,7 @@ v2Router.options('/', async (req, res) => {
 });
 
 // GET /api/v2/balance
-v2Router.get('/', async (req, res) => {
+v2Router.get('/', rateLimit({ name: 'balance-v2', max: 30, windowMs: 60_000 }), async (req, res) => {
   try {
     const result = await resolveDappBalance(req, res);
     if (!result) return;

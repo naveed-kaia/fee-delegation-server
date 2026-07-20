@@ -1,5 +1,6 @@
 const { JsonRpcProvider } =  require("@kaiachain/ethers-ext/v6");
 const { prisma } = require('./prisma');
+const net = require('net');
 
 // Mutable state: loaded from DB on init and refreshed on add/remove
 let rpcUrls = [];
@@ -127,16 +128,92 @@ const isRpcRelatedError = (error) => {
 };
 
 /**
+ * Return true if the URL must not be fetched (SSRF guard).
+ * Blocks loopback, link-local, private, and metadata targets before fetch.
+ */
+const isBlockedSsrfUrl = (urlString) => {
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    return true;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return true;
+  }
+
+  // Strip IPv6 brackets
+  let hostname = parsed.hostname.toLowerCase();
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    hostname = hostname.slice(1, -1);
+  }
+
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname === '0.0.0.0' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+
+  const ipVersion = net.isIP(hostname);
+  if (ipVersion === 4) {
+    return isPrivateOrReservedIpv4(hostname);
+  }
+  if (ipVersion === 6) {
+    return isPrivateOrReservedIpv6(hostname);
+  }
+
+  return false;
+};
+
+const isPrivateOrReservedIpv4 = (ip) => {
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+};
+
+const isPrivateOrReservedIpv6 = (ip) => {
+  const normalized = ip.toLowerCase();
+  if (normalized === '::' || normalized === '::1') return true;
+  if (normalized.startsWith('fe80:')) return true; // link-local
+  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true; // unique local
+  if (normalized.startsWith('ff')) return true; // multicast
+  // IPv4-mapped IPv6 ::ffff:a.b.c.d
+  const mapped = normalized.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (mapped) return isPrivateOrReservedIpv4(mapped[1]);
+  return false;
+};
+
+/**
  * Ping a URL directly with klay_blockNumber (lowest latency RPC call)
  * without creating a persistent JsonRpcProvider instance.
  */
 const pingUrl = async (url) => {
+  if (isBlockedSsrfUrl(url)) {
+    return false;
+  }
+
   try {
     const result = await Promise.race([
       fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', method: 'klay_blockNumber', params: [], id: 1 }),
+        redirect: 'error',
       }).then(r => r.json()),
       new Promise((_, reject) =>
         setTimeout(() => reject(new Error('health check timeout')), HEALTH_CHECK_TIMEOUT_MS)
@@ -258,6 +335,7 @@ module.exports = {
   getProviderUrl,
   getRpcHostnames,
   pingUrl,
+  isBlockedSsrfUrl,
   injectTestProvider,
   reinjectTestProvider,
 };

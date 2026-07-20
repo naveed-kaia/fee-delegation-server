@@ -9,10 +9,11 @@ const {
   checkSenderExistsForNoApiKeyDapps,
 } = require('../utils/apiUtils');
 const { requireEditorOrSuperAdmin } = require('../middleware/auth');
+const { rateLimit } = require('../middleware/rateLimiting');
 
 
 // GET /api/dapps
-router.get('/', async (req, res) => {
+router.get('/', rateLimit({ name: 'dapps-list', max: 30, windowMs: 60_000 }), async (req, res) => {
   try {
     const includeUsageSummary = req.query.usageSummary === 'true';
 
