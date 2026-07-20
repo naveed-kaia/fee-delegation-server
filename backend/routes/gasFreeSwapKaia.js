@@ -11,6 +11,7 @@ const {
 } = require('../utils/apiUtils');
 const { ethers } = require('ethers');
 const { randomBytes } = require('crypto');
+const { rateLimit } = require('../middleware/rateLimiting');
 
 const GASLESS_SWAP_ABI = [
   'function executeSwapWithPermit(address user, address tokenIn, address tokenOut, uint256 amountIn, uint256 amountOutMin, uint256 deadline, uint8 v, bytes32 r, bytes32 s)'
@@ -124,7 +125,7 @@ const EXPECTED_TOKEN_OUT = (process.env.GASLESS_SWAP_TOKEN_OUT || '').toLowerCas
  *                   status: false
  *                   requestId: "req456def789ghi012"
  */
-router.post('/', async (req, res) => {
+router.post('/', rateLimit({ name: 'gasFreeSwapKaia', max: 20, windowMs: 60_000 }), async (req, res) => {
   const requestId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
 
   // // TODO: Remove this block when maintenance is complete

@@ -1,5 +1,7 @@
 const { JsonRpcProvider } =  require("@kaiachain/ethers-ext/v6");
 const { prisma } = require('./prisma');
+const net = require('net');
+const dns = require('dns').promises;
 
 // Mutable state: loaded from DB on init and refreshed on add/remove
 let rpcUrls = [];
@@ -30,6 +32,7 @@ const evictProvider = (provider) => {
 };
 
 const HEALTH_CHECK_TIMEOUT_MS = 3000;
+const DNS_LOOKUP_TIMEOUT_MS = 3000;
 
 /**
  * Load active RPC URLs from the database.
@@ -126,17 +129,168 @@ const isRpcRelatedError = (error) => {
   );
 };
 
+const normalizeHostname = (hostname) => {
+  let host = String(hostname || '').toLowerCase();
+  if (host.startsWith('[') && host.endsWith(']')) {
+    host = host.slice(1, -1);
+  }
+  return host;
+};
+
+/**
+ * Convert IPv4-mapped IPv6 forms to dotted IPv4:
+ *   ::ffff:127.0.0.1  → 127.0.0.1
+ *   ::ffff:7f00:1     → 127.0.0.1
+ */
+const ipv4MappedToDotted = (ipv6) => {
+  const normalized = String(ipv6 || '').toLowerCase();
+  const dotted = normalized.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (dotted) return dotted[1];
+
+  const hex = normalized.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (hex) {
+    const hi = parseInt(hex[1], 16);
+    const lo = parseInt(hex[2], 16);
+    if (Number.isNaN(hi) || Number.isNaN(lo)) return null;
+    return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+  }
+  return null;
+};
+
+const isPrivateOrReservedIpv4 = (ip) => {
+  const parts = ip.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((p) => !Number.isInteger(p) || p < 0 || p > 255)) {
+    return true;
+  }
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  if (a >= 224) return true; // multicast / reserved
+  return false;
+};
+
+const isPrivateOrReservedIpv6 = (ip) => {
+  const normalized = String(ip || '').toLowerCase();
+  if (normalized === '::' || normalized === '::1') return true;
+
+  const mapped = ipv4MappedToDotted(normalized);
+  if (mapped) return isPrivateOrReservedIpv4(mapped);
+
+  // Expand leading hextet checks for link-local / ULA / multicast
+  if (normalized.startsWith('fe80:') || normalized.startsWith('fe8') || normalized.startsWith('fe9') ||
+      normalized.startsWith('fea') || normalized.startsWith('feb')) {
+    return true;
+  }
+  // Unique local fc00::/7
+  if (normalized.startsWith('fc') || normalized.startsWith('fd')) return true;
+  if (normalized.startsWith('ff')) return true; // multicast
+  return false;
+};
+
+const isBlockedIpAddress = (address) => {
+  const version = net.isIP(address);
+  if (version === 4) return isPrivateOrReservedIpv4(address);
+  if (version === 6) return isPrivateOrReservedIpv6(address);
+  return true;
+};
+
+/**
+ * Synchronous SSRF host checks (literals + local names).
+ * Non-IP hostnames that are not denylisted return false — callers that
+ * perform outbound fetches MUST also run isBlockedSsrfUrlAsync for DNS.
+ */
+const isBlockedSsrfUrl = (urlString) => {
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    return true;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return true;
+  }
+
+  const hostname = normalizeHostname(parsed.hostname);
+
+  if (
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname === '0.0.0.0' ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal') ||
+    hostname === 'metadata.google.internal'
+  ) {
+    return true;
+  }
+
+  if (net.isIP(hostname)) {
+    return isBlockedIpAddress(hostname);
+  }
+
+  return false;
+};
+
+/**
+ * Resolve hostname and block if any A/AAAA is private/reserved (DNS rebinding guard).
+ * Fails closed on DNS errors / timeout.
+ */
+const isBlockedSsrfUrlAsync = async (urlString) => {
+  if (isBlockedSsrfUrl(urlString)) {
+    return true;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(urlString);
+  } catch {
+    return true;
+  }
+
+  const hostname = normalizeHostname(parsed.hostname);
+  if (net.isIP(hostname)) {
+    return isBlockedIpAddress(hostname);
+  }
+
+  try {
+    const lookup = dns.lookup(hostname, { all: true, verbatim: true });
+    const timeout = new Promise((_, reject) =>
+      setTimeout(() => reject(new Error('dns timeout')), DNS_LOOKUP_TIMEOUT_MS)
+    );
+    const results = await Promise.race([lookup, timeout]);
+    if (!Array.isArray(results) || results.length === 0) {
+      return true;
+    }
+    for (const { address } of results) {
+      if (isBlockedIpAddress(address)) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true; // fail closed
+  }
+};
+
 /**
  * Ping a URL directly with klay_blockNumber (lowest latency RPC call)
  * without creating a persistent JsonRpcProvider instance.
  */
 const pingUrl = async (url) => {
+  if (await isBlockedSsrfUrlAsync(url)) {
+    return false;
+  }
+
   try {
     const result = await Promise.race([
       fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', method: 'klay_blockNumber', params: [], id: 1 }),
+        redirect: 'error',
       }).then(r => r.json()),
       new Promise((_, reject) =>
         setTimeout(() => reject(new Error('health check timeout')), HEALTH_CHECK_TIMEOUT_MS)
@@ -258,6 +412,10 @@ module.exports = {
   getProviderUrl,
   getRpcHostnames,
   pingUrl,
+  isBlockedSsrfUrl,
+  isBlockedSsrfUrlAsync,
+  isBlockedIpAddress,
+  ipv4MappedToDotted,
   injectTestProvider,
   reinjectTestProvider,
 };

@@ -94,7 +94,15 @@ export default function UserModal({
       return;
     }
 
-    if (!/.+@.+\..+/.test(formData.email)) {
+    // Linear client-side shape check (avoid ReDoS-prone email regexes)
+    const at = formData.email.indexOf('@');
+    const dot = formData.email.lastIndexOf('.');
+    if (
+      at <= 0 ||
+      at !== formData.email.lastIndexOf('@') ||
+      dot <= at + 1 ||
+      dot === formData.email.length - 1
+    ) {
       setErrorModal({
         isOpen: true,
         title: "Validation Error",

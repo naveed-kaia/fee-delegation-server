@@ -8,6 +8,7 @@ import { fetchData } from "@/lib/apiUtils";
 import { Dapp, Contract, Sender, ApiKey, EmailAlert } from "../types/index";
 import ErrorModal from "./ErrorModal";
 import crypto from "crypto";
+import { isDecimalInput } from '@/lib/decimalInput';
 
 interface AddDappModalProps {
   isModalOpen: boolean;
@@ -206,7 +207,7 @@ export default function AddDappModal({
     const value = e.target.value;
     
     // Allow decimal numbers (floats) and strip leading zeros
-    if (/^\d*\.?\d*$/.test(value)) {
+    if (isDecimalInput(value)) {
       // Strip leading zeros but keep decimal point
       let cleanValue = value;
       if (value.includes('.')) {
@@ -239,7 +240,7 @@ export default function AddDappModal({
     const value = e.target.value;
     
     // Allow decimal numbers (floats) and strip leading zeros
-    if (/^\d*\.?\d*$/.test(value)) {
+    if (isDecimalInput(value)) {
       // Strip leading zeros but keep decimal point
       let cleanValue = value;
       if (value.includes('.')) {

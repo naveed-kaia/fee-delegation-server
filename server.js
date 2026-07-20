@@ -27,6 +27,20 @@ const gasFreeSwapKaiaRoutes = require('./backend/routes/gasFreeSwapKaia');
 app.prepare().then(() => {
   const server = express();
 
+  // Trust proxy only when explicitly configured. With TRUST_PROXY unset,
+  // req.ip === socket.remoteAddress and client XFF cannot spoof rate-limit keys.
+  // Examples: TRUST_PROXY=1  |  TRUST_PROXY=loopback  |  TRUST_PROXY=2
+  if (process.env.TRUST_PROXY) {
+    const raw = process.env.TRUST_PROXY.trim();
+    const asNum = Number(raw);
+    server.set(
+      'trust proxy',
+      Number.isFinite(asNum) && raw !== '' ? asNum : raw
+    );
+  } else {
+    server.set('trust proxy', false);
+  }
+
   // Handle NextAuth and reCAPTCHA routes with Next.js, before any middleware
   server.all('/api/auth/*', (req, res) => {
     return handle(req, res);

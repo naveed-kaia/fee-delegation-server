@@ -15,6 +15,7 @@ const {
   getDappByApiKey,
   sanitizeTransactionReceipt,
 } = require('../utils/apiUtils');
+const { rateLimit } = require('../middleware/rateLimiting');
 
 const SETTLEMENT_ALERT_CACHE = new Map();
 const SETTLEMENT_ALERT_TTL_MS = process.env.NETWORK === 'mainnet' ? 24 * 60 * 60 * 1000 : 3 * 60 * 1000; // 24 hours for mainnet, 3 mins for testnet
@@ -181,7 +182,7 @@ router.options('/', async (req, res) => {
  *                   status: false
  *                   requestId: "settle789error123"
  */
-router.post('/', async (req, res) => {
+router.post('/', rateLimit({ name: 'signAsFeePayer', max: 20, windowMs: 60_000 }), async (req, res) => {
   const uniqueId = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
   try {
     const { userSignedTx } = req.body || {};
