@@ -1,58 +1,46 @@
 /**
- * CodeQL: js/request-forgery (CWE-918 / SSRF)
+ * CodeQL: js/request-forgery (CWE-918)
  *
- * TDD phase 1 — vulnerability evidence (must PASS on current code).
+ * Evidence proves unguarded fetch(userUrl) in production pingUrl (privileged
+ * SSRF sink). HTTP integration hits POST /api/rpc-urls/:id/ping when server
+ * + super_admin JWT are available.
  */
 'use strict';
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { readSource } = require('./helpers');
+const {
+  readSource,
+  isServerUp,
+  serverGate,
+  fetchJson,
+  assertExpressEnvelope,
+} = require('./helpers');
 
 describe('js/request-forgery — vulnerability evidence', () => {
-  describe('static: user input reaches outbound fetch', () => {
-    it('rpcUrls POST takes req.body.url and passes it to pingUrl on mainnet', () => {
+  describe('static: user-controlled URL reaches fetch sink', () => {
+    it('rpcUrls POST reads req.body.url and may call pingUrl', () => {
       const src = readSource('backend/routes/rpcUrls.js');
       assert.match(src, /const\s*\{\s*url\s*\}\s*=\s*req\.body/);
       assert.match(src, /pingUrl\(\s*trimmed\s*\)/);
-      assert.match(
-        src,
-        /startsWith\('http:\/\/'\)|startsWith\("http:\/\/"\)/,
-        'only scheme check exists today — not a host allowlist'
-      );
-      assert.equal(
-        /allowlist|isPrivate|blocklist|ssrf|isIpAddress|isLocal/i.test(src),
-        false,
-        'rpcUrls.js must currently lack SSRF host guards (vuln evidence)'
-      );
+      assert.match(src, /startsWith\('http:\/\/'\)|startsWith\("http:\/\/"\)/);
+      assert.match(src, /requireSuperAdmin/);
     });
 
-    it('rpcUrls ping handler fetches stored (formerly user-supplied) URL', () => {
+    it('rpcUrls POST /:id/ping always calls pingUrl(rpcUrl.url)', () => {
       const src = readSource('backend/routes/rpcUrls.js');
       assert.match(src, /pingUrl\(\s*rpcUrl\.url\s*\)/);
     });
 
-    it('pingUrl performs fetch(url) with caller-controlled url argument', () => {
+    it('pingUrl passes its url argument straight to fetch (no host guard in function)', () => {
       const src = readSource('backend/utils/rpcProvider.js');
-      assert.match(
-        src,
-        /const pingUrl = async \(url\) =>/,
-        'pingUrl must accept a raw url string'
-      );
-      assert.match(
-        src,
-        /fetch\(\s*url\s*,/,
-        'pingUrl must call fetch(url) — CodeQL js/request-forgery sink'
-      );
-      assert.equal(
-        /allowlist|private|link-local|169\.254|isSSR[Ff]/i.test(src),
-        false,
-        'rpcProvider.pingUrl must currently lack SSRF protections'
-      );
+      assert.match(src, /const pingUrl = async \(url\) =>/);
+      assert.match(src, /fetch\(\s*url\s*,/);
+      // Behavioral guard absence is proven in practical tests; avoid brittle keyword bans.
     });
   });
 
-  describe('practical: pingUrl issues HTTP to arbitrary hosts including loopback', () => {
+  describe('practical: production pingUrl calls fetch with private-target URLs (no pre-fetch block)', () => {
     let pingUrl;
     let originalFetch;
     const fetchCalls = [];
@@ -74,15 +62,15 @@ describe('js/request-forgery — vulnerability evidence', () => {
       delete require.cache[require.resolve('../../backend/utils/rpcProvider')];
     });
 
-    it('accepts http://127.0.0.1/ (loopback SSRF target)', async () => {
+    it('calls fetch with http://127.0.0.1/… (unguarded sink — not full exploit)', async () => {
       fetchCalls.length = 0;
       const ok = await pingUrl('http://127.0.0.1:9/internal-health');
-      assert.equal(ok, true);
+      assert.equal(ok, true, 'mock JSON-RPC success');
       assert.equal(fetchCalls.length, 1);
       assert.equal(fetchCalls[0].url, 'http://127.0.0.1:9/internal-health');
     });
 
-    it('accepts http://169.254.169.254/ (cloud metadata SSRF target)', async () => {
+    it('calls fetch with cloud-metadata URL 169.254.169.254', async () => {
       fetchCalls.length = 0;
       const ok = await pingUrl('http://169.254.169.254/latest/meta-data/');
       assert.equal(ok, true);
@@ -90,48 +78,82 @@ describe('js/request-forgery — vulnerability evidence', () => {
       assert.match(fetchCalls[0].url, /169\.254\.169\.254/);
     });
 
-    it('accepts http://[::1]/ (IPv6 loopback)', async () => {
+    it('calls fetch with http://[::1]/', async () => {
       fetchCalls.length = 0;
       const ok = await pingUrl('http://[::1]/');
       assert.equal(ok, true);
       assert.equal(fetchCalls[0].url, 'http://[::1]/');
     });
 
-    it('accepts attacker-controlled external host with no allowlist check', async () => {
+    it('still fetches allowlisted-looking public https URLs (control — not block-all)', async () => {
       fetchCalls.length = 0;
-      const target = 'https://attacker.example/steal?x=1';
+      const target = 'https://public-en-kairos.node.kaia.io';
       const ok = await pingUrl(target);
       assert.equal(ok, true);
       assert.equal(fetchCalls[0].url, target);
     });
   });
 
-  describe('logical: data-flow matches CodeQL js/request-forgery', () => {
-    it('source (req.body.url) → sink (fetch) with only http(s) prefix validation', () => {
+  describe('logical: CodeQL source→sink with auth gate (privileged SSRF)', () => {
+    it('source req.body.url → scheme check only → pingUrl → fetch', () => {
       const route = readSource('backend/routes/rpcUrls.js');
       const provider = readSource('backend/utils/rpcProvider.js');
-
       assert.ok(route.includes('req.body'));
-      assert.ok(route.includes('url'));
-
-      const hasSchemeCheck =
+      assert.ok(
         route.includes("startsWith('http://')") ||
-        route.includes('startsWith("http://")');
-      const hasHostAllowlist =
-        /ALLOWED_RPC|RPC_HOST_ALLOW|hostnameAllow/i.test(route + provider);
-      assert.equal(hasSchemeCheck, true);
-      assert.equal(hasHostAllowlist, false);
-
+          route.includes('startsWith("http://")')
+      );
       assert.ok(/fetch\(\s*url\s*,/.test(provider));
     });
 
-    it('super_admin auth does not remove SSRF — CodeQL still flags request forgery', () => {
+    it('routes are requireSuperAdmin — exploitability is privileged, CodeQL still flags', () => {
       const route = readSource('backend/routes/rpcUrls.js');
       assert.match(route, /requireSuperAdmin/);
-      assert.equal(
-        /dns\.lookup|net\.isIP|ipaddr|private.*ip|block.*host/i.test(route),
-        false
-      );
     });
+  });
+
+  describe('runtime: POST /api/rpc-urls/:id/ping (privileged HTTP path)', async () => {
+    const serverUp = await isServerUp();
+    const gate = serverGate(serverUp);
+
+    it(
+      'authenticated ping of stored loopback URL reaches handler (or auth gate)',
+      { skip: gate.skip },
+      async () => {
+        if (gate.failClosed) assert.fail(gate.message);
+
+        // Without a token → must be UNAUTHORIZED (proves we hit Express rpc-urls, not Next)
+        const unauth = await fetchJson('POST', '/api/rpc-urls/nonexistent/ping', {
+          body: {},
+        });
+        assertExpressEnvelope(unauth.json);
+        assert.equal(unauth.status, 401);
+        assert.equal(unauth.json.error, 'UNAUTHORIZED');
+
+        // With forged-looking token still unauthorized/invalid — route is mounted
+        const badAuth = await fetchJson('POST', '/api/rpc-urls/nonexistent/ping', {
+          headers: { Authorization: 'Bearer not-a-real-token' },
+          body: {},
+        });
+        assert.equal(badAuth.status, 401);
+
+        // If we have a seeded super_admin JWT in env, exercise real ping path
+        const token = process.env.SECURITY_TEST_SUPERADMIN_JWT;
+        const rpcId = process.env.SECURITY_TEST_RPC_ID;
+        if (token && rpcId) {
+          const ping = await fetchJson('POST', `/api/rpc-urls/${rpcId}/ping`, {
+            headers: { Authorization: `Bearer ${token}` },
+            body: {},
+          });
+          assertExpressEnvelope(ping.json);
+          // Today: succeeds (healthy true/false) — proves privileged path works.
+          // After SSRF fix targeting stored private URLs, private RPC ids should 400.
+          assert.ok(
+            ping.status === 200 || ping.status === 400 || ping.status === 404,
+            `unexpected status ${ping.status}`
+          );
+        }
+      }
+    );
   });
 });

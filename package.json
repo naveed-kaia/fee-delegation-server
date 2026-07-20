@@ -12,6 +12,7 @@
     "test": "npm run test:security",
     "test:security": "node --test tests/security/*.test.js",
     "test:security:contracts": "node --test tests/security/*.contract.js",
+    "test:security:integration": "SECURITY_TESTS_REQUIRE_SERVER=1 node --test tests/security/*.test.js",
     "test:security:all": "node --test tests/security/*.test.js tests/security/*.contract.js",
     "db:generate": "prisma generate --schema=./backend/prisma/schema.prisma",
     "db:push": "prisma db push --schema=./backend/prisma/schema.prisma",

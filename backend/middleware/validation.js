@@ -1,6 +1,10 @@
+function isValidEmail(email) {
+  return typeof email === 'string' && /.+@.+\..+/.test(email);
+}
+
 function validateEmail(req, res, next) {
   const { email } = req.body || {};
-  if (!email || typeof email !== 'string' || !/.+@.+\..+/.test(email)) {
+  if (!email || !isValidEmail(email)) {
     return res.status(400).json({ message: 'Bad request', data: 'Invalid email', error: 'BAD_REQUEST', status: false });
   }
   next();
@@ -16,6 +20,7 @@ function validatePassword(req, res, next) {
 }
 
 module.exports = {
+  isValidEmail,
   validateEmail,
   validatePassword,
 };

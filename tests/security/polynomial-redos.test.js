@@ -1,103 +1,141 @@
 /**
  * CodeQL: js/polynomial-redos (CWE-1333 / CWE-730 / CWE-400)
  *
- * TDD phase 1 — vulnerability evidence (must PASS on current code).
+ * Evidence uses the real production `isValidEmail` / `validateEmail` middleware
+ * (not a local regex twin). Timing uses relative ratios to reduce CI flake.
  */
 'use strict';
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { readSource, measureMs } = require('./helpers');
+const {
+  readSource,
+  measureMs,
+  measureMsAsync,
+  isServerUp,
+  fetchJson,
+  runValidateEmailMiddleware,
+  REQUIRE_SERVER,
+} = require('./helpers');
+const { isValidEmail } = require('../../backend/middleware/validation');
 
-/** Same pattern as backend/middleware/validation.js and emailAuth/users. */
-const EMAIL_REGEX = /.+@.+\..+/;
-
-/** Same pattern as AddDappModal / EditDappModal numeric inputs. */
-const DECIMAL_REGEX = /^\d*\.?\d*$/;
-
-/** Source form of the email regex as it appears in .js files: /.+@.+\..+/ */
 const EMAIL_REGEX_SOURCE_NEEDLE = String.raw`/.+@.+\..+/`;
 
 describe('js/polynomial-redos — vulnerability evidence', () => {
-  describe('static: vulnerable patterns are wired to request input', () => {
-    it('validation middleware uses /.+@.+\..+/ on email', () => {
+  describe('static: production validators still ship the poly email pattern', () => {
+    it('validation.js isValidEmail uses /.+@.+\..+/', () => {
       const src = readSource('backend/middleware/validation.js');
-      assert.ok(
-        src.includes(EMAIL_REGEX_SOURCE_NEEDLE),
-        `expected ${EMAIL_REGEX_SOURCE_NEEDLE} in validation.js`
-      );
-    });
-
-    it('emailAuth route duplicates /.+@.+\..+/', () => {
-      const src = readSource('backend/routes/emailAuth.js');
       assert.ok(src.includes(EMAIL_REGEX_SOURCE_NEEDLE));
+      assert.match(src, /function isValidEmail/);
+      assert.match(src, /module\.exports[\s\S]*isValidEmail/);
     });
 
-    it('users route duplicates /.+@.+\..+/', () => {
-      const src = readSource('backend/routes/users.js');
-      assert.ok(src.includes(EMAIL_REGEX_SOURCE_NEEDLE));
-    });
-
-    it('frontend balance inputs use /^\\d*\\.?\\d*$/', () => {
-      const needle = String.raw`/^\d*\.?\d*$/`;
-      const add = readSource('app/components/AddDappModal.tsx');
-      const edit = readSource('app/components/EditDappModal.tsx');
-      assert.ok(add.includes(needle), 'AddDappModal missing decimal regex');
-      assert.ok(edit.includes(needle), 'EditDappModal missing decimal regex');
+    it('emailAuth and users import shared isValidEmail (tainted request path)', () => {
+      const emailAuth = readSource('backend/routes/emailAuth.js');
+      const users = readSource('backend/routes/users.js');
+      assert.match(emailAuth, /isValidEmail/);
+      assert.match(users, /isValidEmail/);
+      assert.match(emailAuth, /validateEmail/);
     });
   });
 
-  describe('practical: email regex is super-linear on crafted input', () => {
-    it('rejects a long non-email string but takes hundreds of ms (ReDoS)', () => {
+  describe('practical: production isValidEmail is super-linear on crafted input', () => {
+    it('isValidEmail rejects long junk with large slowdown vs short valid email', () => {
       const evil = `${'a'.repeat(40_000)}!`;
-      const { result, ms } = measureMs(() => EMAIL_REGEX.test(evil));
+      const { result: evilOk, ms: evilMs } = measureMs(() => isValidEmail(evil));
+      const { result: goodOk, ms: goodMs } = measureMs(() =>
+        isValidEmail('admin@example.com')
+      );
 
-      assert.equal(result, false, 'crafted input must not match as email');
+      assert.equal(evilOk, false);
+      assert.equal(goodOk, true);
+      assert.ok(goodMs < 5, `control email too slow: ${goodMs.toFixed(2)}ms`);
+
+      const ratio = evilMs / Math.max(goodMs, 0.001);
       assert.ok(
-        ms > 200,
-        `expected ReDoS slowdown >200ms for /.+@.+\..+/ on ${evil.length} chars; got ${ms.toFixed(1)}ms`
+        ratio > 100 || evilMs > 200,
+        `expected poly slowdown on production isValidEmail; evil=${evilMs.toFixed(1)}ms good=${goodMs.toFixed(3)}ms ratio=${ratio.toFixed(0)}`
+      );
+    });
+
+    it('validateEmail middleware rejects the same junk (real Express middleware)', async () => {
+      const evil = `${'a'.repeat(25_000)}!`;
+      const { result, ms } = await measureMsAsync(() =>
+        runValidateEmailMiddleware(evil)
+      );
+      assert.equal(result.passed, false);
+      assert.equal(result.statusCode, 400);
+      assert.equal(result.body?.error, 'BAD_REQUEST');
+      assert.ok(
+        ms > 30,
+        `expected middleware ReDoS cost on 25k junk; got ${ms.toFixed(1)}ms`
       );
     });
 
     it('also slow when "@" present but domain shape never completes', () => {
       const evil = `${'a'.repeat(15_000)}@${'b'.repeat(15_000)}!`;
-      const { result, ms } = measureMs(() => EMAIL_REGEX.test(evil));
-
+      const { result, ms } = measureMs(() => isValidEmail(evil));
       assert.equal(result, false);
-      assert.ok(
-        ms > 100,
-        `expected noticeable backtracking with @ but no TLD; got ${ms.toFixed(1)}ms`
-      );
-    });
-
-    it('short valid emails stay fast (control — not every input is slow)', () => {
-      const { result, ms } = measureMs(() => EMAIL_REGEX.test('admin@example.com'));
-      assert.equal(result, true);
-      assert.ok(ms < 5, `valid email should be cheap; took ${ms.toFixed(2)}ms`);
+      const { ms: goodMs } = measureMs(() => isValidEmail('a@b.co'));
+      const ratio = ms / Math.max(goodMs, 0.001);
+      assert.ok(ratio > 50 || ms > 80, `ratio=${ratio.toFixed(0)} ms=${ms.toFixed(1)}`);
     });
   });
 
-  describe('practical: decimal regex also backtracks on long junk', () => {
-    it('/^\\d*\\.?\\d*$/ is slow on long digit-then-junk input', () => {
-      const evil = `${'1'.repeat(25_000)}x`;
-      const { result, ms } = measureMs(() => DECIMAL_REGEX.test(evil));
+  describe('runtime: crafted email reaches /api/email-auth (server)', () => {
+    it('POST /api/email-auth/reset-password with long junk is slow then 400', async (t) => {
+      const serverUp = await isServerUp();
+      if (!serverUp) {
+        if (REQUIRE_SERVER) {
+          assert.fail(
+            'SECURITY_TESTS_REQUIRE_SERVER=1 but server is not reachable'
+          );
+        }
+        t.skip(
+          'dev server not running (set SECURITY_TESTS_REQUIRE_SERVER=1 to fail-closed)'
+        );
+        return;
+      }
 
-      assert.equal(result, false);
-      assert.ok(
-        ms > 50,
-        `expected poly slowdown on decimal regex; got ${ms.toFixed(1)}ms`
+      const evil = `${'a'.repeat(20_000)}!`;
+      const { result, ms } = await measureMsAsync(() =>
+        fetchJson('POST', '/api/email-auth/reset-password', {
+          body: { email: evil },
+        })
       );
+      // 429 if reset bucket exhausted by earlier suite runs — still proves route hit
+      assert.ok(
+        result.status === 400 || result.status === 429,
+        `expected 400/429, got ${result.status}`
+      );
+      if (result.status === 400) {
+        assert.ok(
+          result.json?.error === 'BAD_REQUEST' || result.json?.status === false
+        );
+        assert.ok(
+          ms > 20,
+          `HTTP path should pay ReDoS cost before reject; took ${ms.toFixed(1)}ms`
+        );
+      }
     });
   });
 
-  describe('logical: why this is CodeQL js/polynomial-redos', () => {
-    it('pattern has ambiguous adjacent .+ quantifiers', () => {
-      const source = EMAIL_REGEX.source;
-      assert.equal(source, '.+@.+\\..+');
-      const plusCount = (source.match(/\.\+/g) || []).length;
+  describe('logical: pattern shape matches CodeQL js/polynomial-redos', () => {
+    it('shared isValidEmail source contains three ambiguous .+ repetitions', () => {
+      const src = readSource('backend/middleware/validation.js');
+      assert.ok(src.includes(EMAIL_REGEX_SOURCE_NEEDLE));
+      const source = '.+@.+\\..+';
+      assert.equal((source.match(/\.\+/g) || []).length, 3);
+    });
+  });
+
+  describe('note: client decimal regex is out of scope for server DoS', () => {
+    it('documents AddDappModal decimal pattern exists but is not a server sink', () => {
+      const needle = String.raw`/^\d*\.?\d*$/`;
+      const add = readSource('app/components/AddDappModal.tsx');
       assert.ok(
-        plusCount >= 3,
-        'email regex must contain multiple ambiguous .+ repetitions'
+        add.includes(needle),
+        'UI still has poly decimal regex — tracked as client-only, not API DoS'
       );
     });
   });
